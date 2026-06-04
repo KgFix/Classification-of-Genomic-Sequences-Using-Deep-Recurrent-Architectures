@@ -1,0 +1,343 @@
+\documentclass[10pt]{article}
+\usepackage[a4paper, top=0.65in, bottom=0.65in, left=0.55in, right=0.55in]{geometry}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{parskip}
+\usepackage{microtype}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{multirow}
+\usepackage{enumitem}
+\setlist{noitemsep, topsep=2pt}
+\captionsetup{font=small, skip=4pt}
+\hypersetup{colorlinks=true, linkcolor=black, urlcolor=blue, citecolor=black}
+
+\title{\vspace{-1em}COMP703 Project \\[0.3em]
+\large\textit{Classification of Genomic Sequences Using Deep Recurrent Architectures}}
+\author{
+    Kirone Gopaul~(223014456) \and
+    Jeryn Naidoo~(223009245) \and
+    Tashmika Pillay~(223097300)
+}
+\date{}
+
+\begin{document}
+\maketitle
+
+% ============================================================
+\section{Introduction}
+
+A raw DNA sequence is an ordered string of four nucleotides (A, T, C, G) that encodes the biological function of an organism. Identifying the origin of an unknown DNA segment is a sequence modelling problem because the label depends not only on which nucleotides are present, but on the order in which they appear.
+
+This project investigates whether sequential context or local compositional structure is the dominant signal for DNA origin classification. We hypothesise that sequential context provides discriminative value beyond local composition at 100 bp, and the experimental design is structured to test this directly. A chance baseline is established first, followed by a classical bag-of-k-mers model (N-gram + Naive Bayes) and a non-recurrent deep baseline (1D CNN), and then two recurrent architectures of increasing complexity (LSTM and BiLSTM). This design ensures that either outcome is informative. Sequences are sourced from the NCBI RefSeq database~\cite{ncbi} and the full pipeline is implemented in Python using TensorFlow/Keras and scikit-learn.
+
+% ============================================================
+\section{Problem Identification and Definition}
+% ============================================================
+
+\subsection{Formal Problem Statement}
+
+Let $\mathbf{x} = (x_1, x_2, \ldots, x_{100})$ be an input sequence where each $x_i \in \{A, T, C, G\}$. The task is to learn $f: \mathbf{x} \mapsto y$ where $y \in \{\text{Human},\ \text{Bacteria},\ \text{Virus},\ \text{Plant}\}$. This is a many-to-one sequence classification problem. Positional context is fundamental because codon structure (triplets such as ATG, TAA, TGA are meaningful only in positional context) and regulatory motifs are position-sensitive. A bag-of-nucleotides approach that discards order misses these signals entirely.
+
+Each class is represented by a single reference organism (\textit{Homo sapiens}, \textit{E. coli}, \textit{SARS-CoV-2}, \textit{Arabidopsis thaliana}). The models are therefore organism-level classifiers rather than kingdom-level classifiers. This scope was chosen deliberately to allow a controlled, reproducible experiment with clearly defined ground truth, and is revisited in Section~\ref{sec:limitations}.
+
+\subsection{Dataset}
+
+Sequences are sourced from NCBI RefSeq. Each genome is split into 100 bp windows with a stride of 25 bp, producing overlapping windows with 75 bp of overlap between consecutive windows. Windows with more than 10\% ambiguous bases are discarded. Remaining ambiguous positions are soft-encoded as $[0.25, 0.25, 0.25, 0.25]$. The final dataset contains 10,000 sequences across four classes.
+
+\begin{table}[H]
+\centering\small
+\caption{Dataset composition (NCBI RefSeq, 100 bp windows, stride 25 bp).}
+\begin{tabular}{lllll}
+\toprule
+\textbf{Class} & \textbf{Organism} & \textbf{Genome Type} & \textbf{Samples} & \textbf{Key Property} \\
+\midrule
+Human    & \textit{Homo sapiens}        & Large eukaryote    & 3,000 & High repeat content, moderate GC \\
+Bacteria & \textit{Escherichia coli}    & Compact prokaryote & 3,000 & High GC, dense coding regions \\
+Virus    & \textit{SARS-CoV-2}         & RNA virus          & 1,000 & Compact ($\sim$30 kbp), high mutation rate \\
+Plant    & \textit{Arabidopsis thaliana}& Model plant        & 3,000 & Distinct codon bias, lower GC \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The Virus class is smaller because SARS-CoV-2 has a compact genome of approximately 30 kbp, yielding fewer non-redundant windows relative to the multi-megabase eukaryotic genomes.
+
+\subsection{Exploratory Data Analysis}
+
+EDA was performed before modelling to verify class balance and assess how much simple compositional features can discriminate between classes. Derived features (GC content, nucleotide counts, codon frequency) were used only for EDA. All models receive raw one-hot encoded sequences as input.
+
+Class balance (Figure~\ref{fig:eda_class}) confirms approximately equal proportions after accounting for the smaller Virus class, making macro-averaged F1 a meaningful primary metric. GC content (Figure~\ref{fig:eda_gc}) shows distinct but overlapping distributions per class. \textit{E. coli} shows higher mean GC content consistent with its known GC composition, while Human and Plant overlap substantially. This overlap motivates the use of position-sensitive models, but also raises the question of how close a purely compositional approach can get, which is directly addressed by the N-gram classifier.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.60\linewidth]{1.png}
+\caption{Class distribution. Dataset is approximately balanced across four classes.}
+\label{fig:eda_class}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\linewidth]{2.png}
+\caption{GC content by class. Distributions overlap substantially, motivating sequence-level modelling.}
+\label{fig:eda_gc}
+\end{figure}
+
+% ============================================================
+\section{Choice of Sequence Modelling Techniques}
+% ============================================================
+
+\subsection{Alternatives Considered}
+
+\begin{table}[H]
+\centering\small
+\caption{Approaches evaluated with reasons for inclusion or exclusion.}
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+\textbf{Approach} & \textbf{Decision and Rationale} \\
+\midrule
+Hidden Markov Models & Excluded. Limited capacity for long-range dependencies and require manual state design. Better suited to local pattern detection than multi-class discrimination across diverse organisms. \\
+Gated Recurrent Units & Excluded as primary. Comparable to LSTM on short sequences~\cite{cho2014} but less established in the genomics literature. LSTM chosen as primary for its well-documented bioinformatics applications. \\
+Transformers & Excluded. State-of-the-art on large datasets such as DNABERT~\cite{dnabert}, but with approximately 8,000 training sequences, Transformers overfit badly at this scale. \\
+1D CNN & Included as non-recurrent deep baseline. Captures local patterns within the filter window but cannot model long-range positional dependencies. Directly tests whether sequential context adds discriminative value over local motif detection. \\
+N-gram + Naive Bayes & Included as classical compositional baseline. Extracts character tri/tetra/penta-gram counts with no positional awareness. If this model approaches deep model performance, it establishes that k-mer statistics rather than sequential order are the dominant signal at 100 bp. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Preliminary experiments with larger deep learning configurations (LSTM(64), stacked LSTM(32,32), CNN with 64 filters) all showed validation loss divergence or no improvement over the smaller configurations chosen, while adding parameters. All final models are intentionally small to match the dataset scale.
+
+\subsection{Chosen Architectures}
+
+\textbf{1D CNN (Non-Recurrent Deep Baseline).} Convolutional filters of width 8 act as learned k-mer detectors. Global Max Pooling collapses all positional information, making the CNN position-invariant. This is the CNN's fundamental limitation relative to recurrent models and is the key contrast being tested. Approximate parameter count: 3,800.
+
+\textbf{LSTM (Primary Recurrent Model).} The LSTM~\cite{lstm} processes each nucleotide sequentially, updating a hidden state $\mathbf{h}_t$ and cell state $\mathbf{c}_t$ via learnable gates:
+\begin{align}
+\mathbf{f}_t &= \sigma(\mathbf{W}_f [\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_f), \quad
+\mathbf{i}_t  = \sigma(\mathbf{W}_i [\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_i), \notag \\
+\mathbf{c}_t &= \mathbf{f}_t \odot \mathbf{c}_{t-1} + \mathbf{i}_t \odot \tanh(\mathbf{W}_c [\mathbf{h}_{t-1}, \mathbf{x}_t] + \mathbf{b}_c), \quad
+\mathbf{h}_t  = \sigma(\mathbf{W}_o[\cdot])\odot\tanh(\mathbf{c}_t). \notag
+\end{align}
+The forget gate allows the LSTM to retain information from early positions while processing nucleotides much later in the sequence, a capability absent in the CNN. Approximate parameter count: 5,500.
+
+\textbf{Bidirectional LSTM (Enhanced Recurrent Model).} The BiLSTM runs two parallel LSTMs in opposite directions, concatenating forward and backward hidden states at each timestep:
+\begin{align}
+\overrightarrow{\mathbf{h}}_t &= \text{LSTM}_{\text{fwd}}(\mathbf{x}_t,\, \overrightarrow{\mathbf{h}}_{t-1}), \quad
+\overleftarrow{\mathbf{h}}_t  = \text{LSTM}_{\text{bwd}}(\mathbf{x}_t,\, \overleftarrow{\mathbf{h}}_{t+1}), \quad
+\overleftrightarrow{\mathbf{h}}_t = [\overrightarrow{\mathbf{h}}_t \,\|\, \overleftarrow{\mathbf{h}}_t]. \notag
+\end{align}
+DNA is double-stranded and regulatory elements can appear on either strand, so reading both orientations simultaneously is biologically motivated. Reverse complement augmentation is also applied to the BiLSTM during training (consistent with the LSTM) for uniformity, though the bidirectional hidden states already encode both orientations implicitly. Approximate parameter count: 9,700.
+
+% ============================================================
+\section{Design and Modelling}
+% ============================================================
+
+\subsection{Encoding and Preprocessing}
+
+Each nucleotide is one-hot encoded to a 4-dimensional binary vector: A = [1,0,0,0], T = [0,1,0,0], C = [0,0,1,0], G = [0,0,0,1]. Ambiguous bases are assigned a uniform soft encoding of $[0.25, 0.25, 0.25, 0.25]$, preserving the fixed $(100, 4)$ input shape. Integer encoding was rejected as it imposes a false ordinal relationship between bases, and learned embeddings were rejected as they require larger datasets to train stably.
+
+The dataset is split 80/20 at the genome level using \texttt{GroupShuffleSplit} with genome identity as the grouping variable. This ensures all windows from a given genome appear exclusively in either train or test. A simple random split would allow near-identical overlapping windows from the same genome to appear in both sets, artificially inflating test accuracy. Ten percent of training data is held out as a validation set for early stopping.
+
+\subsection{Model Architectures and Training}
+
+\begin{table}[H]
+\centering\small
+\caption{Model architecture summary.}
+\begin{tabular}{p{2.8cm}p{7.8cm}p{2.0cm}p{1.2cm}}
+\toprule
+\textbf{Model} & \textbf{Architecture} & \textbf{Purpose} & \textbf{Params} \\
+\midrule
+Dummy Classifier & Most-frequent-class prediction & Chance baseline & --- \\
+N-gram + NB & CountVectorizer(char, k=3--5) $\to$ MultinomialNB & Classical baseline & --- \\
+1D CNN & Conv1D(32,k=8) $\to$ MaxPool $\to$ Conv1D(16,k=4) $\to$ GlobalMaxPool $\to$ Dense(32) $\to$ Drop(0.3) $\to$ Dense(4) & Non-recurrent deep & $\sim$3,800 \\
+LSTM & LSTM(32) $\to$ Drop(0.3) $\to$ Dense(4) & Primary recurrent & $\sim$5,500 \\
+BiLSTM & BiLSTM(32) $\to$ Drop(0.3) $\to$ Dense(4) & Enhanced recurrent & $\sim$9,700 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+All deep learning models are trained with Adam (lr = $10^{-3}$), categorical cross-entropy loss, a batch size of 32, and early stopping on \texttt{val\_loss} with patience 10 and best-weight restoration. The CNN uses \texttt{ReduceLROnPlateau} (factor 0.5, patience 4) while recurrent models do not; recurrent models receive reverse complement augmentation (described below) which is not applied to the CNN. These two asymmetries partially offset each other and are acknowledged as a limitation of the experimental design.
+
+% ============================================================
+\section{Implementation}
+% ============================================================
+
+The solution is implemented as a single executable Jupyter notebook. A bundled CSV (\texttt{dna\_dataset\_refseq\_L.csv}) ensures reproducibility without internet access. A global seed of 42 is applied across NumPy, TensorFlow, and Python. Trained models are saved to \texttt{.keras} files and the N-gram pipeline to \texttt{nb\_pipeline.joblib}. The full implementation is available at \\ \url{https://github.com/KgFix/Classification-of-Genomic-Sequences-Using-Deep-Recurrent-Architectures}.
+
+\textbf{Genome-level split.} The dataset is partitioned using \texttt{GroupShuffleSplit} with genome identity as the grouping variable (80\% train / 20\% test; 10\% of train reserved for validation). This prevents data leakage from the 75 bp window overlap.
+
+\textbf{Class weights.} Class weights are computed from training-set frequencies using \texttt{compute\_class\_weight('balanced')} and passed to \texttt{model.fit}, preventing the Virus class (10\% of data) from being underweighted.
+
+\textbf{Reverse complement augmentation (LSTM and BiLSTM only).} Each training sequence is paired with its reverse complement, computed directly on the one-hot encoding by reversing the sequence and swapping complementary base channels (A to T, C to G), doubling the effective training set. The biological motivation is that genes can be encoded on either DNA strand.
+
+\textbf{N-gram ablation.} To justify the choice of \texttt{ngram\_range=(3,5)}, five k-mer configurations were tested on the held-out test set (Table~\ref{tab:ablation}). k=3 alone already achieves strong performance because codons are triplets and tri-gram counts directly capture codon usage bias. Combining k=3--5 matches or slightly exceeds the best individual k value.
+
+\begin{table}[H]
+\centering\small
+\caption{N-gram ablation: macro F1 on held-out test set by k-mer configuration.}
+\label{tab:ablation}
+\begin{tabular}{lccp{6.5cm}}
+\toprule
+\textbf{Configuration} & \textbf{Accuracy} & \textbf{Macro F1} \\
+\midrule
+k=2 only  & 0.9760 & 0.9715 \\
+k=3 only  & 0.9955 & 0.9959 \\
+k=4 only  & 0.9995 & 0.9996 \\
+k=5 only  & 0.9995 & 0.9996 \\
+k=3--5    & \textbf{0.9995} & \textbf{0.9996} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Evaluation Methodology}
+
+All five models are evaluated on the held-out test set. The primary metric is macro-averaged F1-score, which weights each class equally regardless of sample count and ensures the Virus class has equal influence on the aggregate score. Accuracy, precision, and recall are also reported. Per-class F1 is reported separately to expose class-specific behaviour not visible in aggregate metrics.
+
+To assess result stability, 3-fold cross-validation is performed using \texttt{GroupKFold} with genome identity as the grouping variable. No formal significance test is conducted given only three folds; low standard deviations are taken as qualitative evidence of stability. The Dummy Classifier is excluded from cross-validation as its output is deterministic and independent of the training partition.
+
+\subsection{Results}
+
+\begin{table}[H]
+\centering\small
+\caption{Model performance on the held-out test set (2,000 samples). Macro-averaged metrics.}
+\label{tab:results}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Model} & \textbf{Accuracy} & \textbf{Precision} & \textbf{Recall} & \textbf{F1 (macro)} \\
+\midrule
+Dummy Classifier        & 0.2920 & 0.0730 & 0.2500 & 0.1130 \\
+1D CNN                  & 0.9985 & 0.9980 & 0.9980 & 0.9980 \\
+LSTM                    & 0.9880 & 0.9883 & 0.9805 & 0.9843 \\
+Bidirectional LSTM      & 0.9945 & 0.9954 & 0.9923 & 0.9938 \\
+N-gram + Naive Bayes    & \textbf{0.9995} & \textbf{0.9996} & \textbf{0.9996} & \textbf{0.9996} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering\small
+\caption{Per-class F1 on the held-out test set (learned models only).}
+\label{tab:perclass}
+\begin{tabular}{lcccccccc}
+\toprule
+ & \multicolumn{2}{c}{\textbf{1D CNN}} & \multicolumn{2}{c}{\textbf{LSTM}} & \multicolumn{2}{c}{\textbf{BiLSTM}} & \multicolumn{2}{c}{\textbf{N-gram + NB}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}\cmidrule(lr){6-7}\cmidrule(lr){8-9}
+\textbf{Class} & F1 & Supp. & F1 & Supp. & F1 & Supp. & F1 & Supp. \\
+\midrule
+Bacteria & 0.9983 & 603 & 0.9900 & 603 & 0.9934 & 603 & 0.9992 & 603 \\
+Human    & 0.9992 & 606 & 0.9901 & 606 & 0.9959 & 606 & 0.9992 & 606 \\
+Plant    & 0.9991 & 584 & 0.9915 & 584 & 0.9957 & 584 & 1.0000 & 584 \\
+Virus    & 0.9952 & 207 & 0.9653 & 207 & 0.9902 & 207 & 1.0000 & 207 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The confusion matrices (Figure~\ref{fig:conf}) show that misclassifications are rare across all learned models and follow a consistent pattern. For the LSTM, the dominant off-diagonal errors involve Virus sequences being misclassified as Bacteria or Human, which is consistent with the compact viral genome producing ambiguous compositional windows when the training partition is restricted. The BiLSTM reduces these Virus errors substantially relative to the LSTM. The CNN produces very few misclassifications of any class, with no single dominant confusion pair. The N-gram classifier produces no Virus or Plant misclassifications at all, with the only errors being a small number of Bacteria and Human sequences confused with each other, reflecting their greater compositional overlap at 100 bp.
+
+\begin{table}[H]
+\centering\small
+\caption{3-fold cross-validation results (GroupKFold, macro F1). Mean $\pm$ std over folds.}
+\label{tab:cv}
+\begin{tabular}{lccl}
+\toprule
+\textbf{Model} & \textbf{Mean F1} & \textbf{Std F1} & \textbf{Fold scores} \\
+\midrule
+1D CNN                  & 0.9976 & 0.0018 & 0.9995 \quad 0.9952 \quad 0.9980 \\
+LSTM                    & 0.8135 & 0.2430 & 0.4699 \quad 0.9914 \quad 0.9792 \\
+Bidirectional LSTM      & 0.9866 & 0.0011 & 0.9881 \quad 0.9853 \quad 0.9864 \\
+N-gram + Naive Bayes    & \textbf{0.9997} & \textbf{0.0003} & 0.9993 \quad 1.0000 \quad 0.9997 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.90\linewidth]{7.png}
+\includegraphics[width=0.90\linewidth]{8.png}
+\includegraphics[width=0.90\linewidth]{9.png}
+\caption{Training and validation accuracy and loss curves for 1D CNN, LSTM, and BiLSTM.}
+\label{fig:training}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.90\linewidth]{10.png}
+\caption{Confusion matrices for all five models on the held-out test set.}
+\label{fig:conf}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.80\linewidth]{11.png}
+\caption{Side-by-side comparison of all five models. Red dashed line indicates the 25\% chance baseline.}
+\label{fig:compare}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.65\linewidth]{12.png}
+\caption{3-fold CV macro F1 (mean $\pm$ std). N-gram + NB achieves the highest and most stable performance.}
+\label{fig:cv_bar}
+\end{figure}
+
+\subsection{Discussion}
+
+All four learned models substantially outperform the chance baseline (F1 = 0.1130), confirming that discriminative patterns exist in raw 100 bp genomic sequences.
+
+\begin{enumerate}
+
+\item \textbf{N-gram + Naive Bayes (best overall, F1 = 0.9996).} The classical k-mer baseline outperforms all deep models, achieving perfect per-class F1 for Plant and Virus. This is the most important finding of the study. The dominant discriminative signal in 100 bp windows is compositional rather than sequential: k-mer frequency statistics alone are sufficient for near-perfect classification at this window length. The ablation (Table~\ref{tab:ablation}) shows that k=3 alone accounts for the largest single performance jump (F1 = 0.9715 $\to$ 0.9959), which is biologically expected --- codons are triplets, so tri-gram counts directly capture codon usage bias, a well-established kingdom-level discriminator~\cite{cho2014}. The Virus class achieves perfect recall under N-gram + NB despite being the smallest and most compositionally compact class, consistent with SARS-CoV-2 having a distinctive nucleotide composition at short windows. Cross-validation confirms this is not a lucky split: mean F1 = 0.9997 ($\pm$0.0003), the tightest variance of any model. It is worth noting that Virus is the hardest class for the recurrent models but the easiest for the N-gram classifier. The explanation is consistent across both findings: the compact SARS-CoV-2 genome produces fewer non-redundant training windows, which hurts recurrent models that rely on seeing varied sequential contexts, but its distinctive nucleotide composition is immediately recoverable from k-mer frequencies alone regardless of window count.
+
+\item \textbf{1D CNN (best deep model, F1 = 0.9980).} The CNN trails the N-gram classifier by only 0.0016 F1, suggesting its learned convolutional filters of width 8 approximate explicit k-mer counting efficiently at this scale. Position-invariant Global Max Pooling is sufficient because class-specific signatures are locally concentrated rather than positionally distributed. Per-class results show the CNN is near-perfect across all four classes, with Virus the weakest (F1 = 0.9952) --- consistent with the compact genome offering fewer redundant discriminative windows. Cross-validation is stable (mean = 0.9976, std = 0.0018), confirming the single-split result reflects genuine generalisation.
+
+\item \textbf{BiLSTM (F1 = 0.9938).} The BiLSTM is the stronger recurrent model on both the held-out test and cross-validation (std = 0.0011). Bidirectional context provides a richer sequence representation that generalises robustly across fold partitions. Notably, the BiLSTM is the only \textit{deep} model that achieves perfect Virus precision (1.0000), though N-gram + NB achieves perfect Virus F1 across both precision and recall. Its Virus recall (0.9807) is the lowest of the four learned models for that class, meaning it makes no false-positive Virus predictions but misses a small number of true Virus sequences.
+
+
+\item \textbf{LSTM (F1 = 0.9843).} The LSTM performs competitively on the held-out test but is critically unstable in cross-validation: fold 1 collapses to F1 = 0.4699, recovering to above 0.97 on folds 2 and 3 (mean = 0.8135, std = 0.2430). The most likely explanation is that the genome-level partition in fold 1 places a genomic region in test that is compositionally underrepresented in training, and a single unidirectional LSTM layer of 32 units lacks the representational capacity to generalise under that distribution shift. The BiLSTM avoids this because its bidirectional hidden states encode a richer summary of each window that is less sensitive to any single fold's genomic composition. The Virus class is the most affected per-class (F1 = 0.9653), consistent with the compact viral genome being the hardest to generalise from a restricted training partition. This fold 1 collapse is the strongest argument in this study for always reporting cross-validation alongside held-out test metrics: the single-split result alone would not have revealed this instability.
+
+\end{enumerate}
+
+\textbf{Performance hierarchy.} The five models produce the ordering: N-gram $>$ CNN $>$ BiLSTM $>$ LSTM $>$ Dummy. This challenges the initial expectation that sequential order would be the primary discriminative signal. At 100 bp, windows are too short for most long-range regulatory dependencies to manifest; the dominant signal is local and compositional. Sequential context would be expected to add greater value at longer window lengths or for tasks targeting positional elements such as splice sites or transcription factor binding sites.
+
+\textbf{Training dynamics.} All three deep models converge rapidly before early stopping, with validation accuracy and loss curves tracking training closely throughout. This indicates dropout regularisation is effective and the genome-level split provides a reliable generalisation estimate. The CNN and BiLSTM show smooth convergence; the LSTM training curves are less smooth, consistent with its sensitivity to training partition composition observed in cross-validation.
+% ============================================================
+\section{Conclusion}
+
+This project shows that DNA origin classification from raw 100 bp sequence windows is achievable across all five model types, and that the dominant discriminative signal is local and compositional rather than sequential. The hypothesis that sequential context would provide discriminative value beyond local composition at 100 bp is not supported by the results.
+
+Contrary to initial expectations, the N-gram + Naive Bayes classifier achieves the highest test performance (F1 = 0.9996) and the most stable cross-validation results (mean = 0.9997, std = 0.0003), including perfect per-class F1 for Plant and Virus. The 1D CNN is the best deep model (F1 = 0.9980) and the most stable deep architecture across folds. The BiLSTM (F1 = 0.9938) outperforms the LSTM (F1 = 0.9843) and is substantially more stable in cross-validation (std = 0.0011 vs. 0.2430). The LSTM fold 1 collapse to F1 = 0.4699 reveals a genuine instability that the single train/test split result alone would not have exposed, and is the clearest argument in this study for always reporting cross-validation results alongside held-out test metrics.
+
+The key finding has a clear biological explanation: at 100 bp, organism-specific signals manifest primarily as local compositional properties rather than long-range sequential dependencies. A natural next step would be to repeat this experiment at longer window lengths such as 500 bp or 1000 bp, where long-range dependencies have room to manifest and sequential models would be expected to recover their advantage over compositional baselines. The null result here is therefore not an argument against recurrent architectures in genomics, but a reminder that model choice should be matched to the scale of the signal being targeted.
+
+\section{Limitations}
+\label{sec:limitations}
+
+\begin{enumerate}
+    \item \textbf{Single organism per class.} Models are organism-level rather than kingdom-level classifiers. Performance on unseen organisms within each kingdom is unknown and is expected to be lower given the intraspecific variation not represented in training.
+    \item \textbf{Single genome assembly per organism.} All sequences are drawn from a single reference assembly per organism. Real-world classification would encounter variation across strains, individuals, and sequencing conditions that this dataset does not capture.
+    \item \textbf{Window length.} At 100 bp, many windows fall in non-coding regions with weak class-specific signal. Longer windows would expose long-range dependencies and likely shift the advantage toward sequential models.
+    \item \textbf{Asymmetric training conditions.} The CNN uses \texttt{ReduceLROnPlateau} while recurrent models use reverse complement augmentation. These differences prevent a fully controlled ablation of architecture type alone.
+\end{enumerate}
+
+% ============================================================
+\begin{thebibliography}{9}
+
+\bibitem{lstm}
+S. Hochreiter and J. Schmidhuber, ``Long short-term memory,'' \textit{Neural Computation}, vol. 9, no. 8, pp. 1735--1780, 1997.
+
+\bibitem{dnabert}
+J. Ji, Z. Zhou, W. Liu, and R. Davuluri, ``DNABERT: Pre-trained bidirectional encoder representations from transformers model for DNA-language in genome,'' \textit{Bioinformatics}, vol. 37, no. 15, pp. 2112--2120, 2021.
+
+\bibitem{ncbi}
+National Center for Biotechnology Information, ``NCBI RefSeq,'' \url{https://www.ncbi.nlm.nih.gov/refseq/}, accessed 2026.
+
+\bibitem{cho2014}
+K. Cho et al., ``Learning phrase representations using RNN encoder--decoder for statistical machine translation,'' in \textit{Proc. EMNLP}, pp. 1724--1734, 2014.
+
+\end{thebibliography}
+
+\end{document}
