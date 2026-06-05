@@ -32,9 +32,9 @@
 % ============================================================
 \section{Introduction}
 
-A raw DNA sequence is an ordered string of four nucleotides (A, T, C, G) that encodes the biological function of an organism. Identifying the origin of an unknown DNA segment is a sequence modelling problem because the label depends not only on which nucleotides are present, but on the order in which they appear.
+A raw DNA sequence is an ordered string of four nucleotides (A, T, C, G) that encodes the biological function of an organism. Identifying the origin of an unknown DNA segment is a sequence modelling problem because the label depends not only on which nucleotides are present, but on the order in which they appear. While DNA classification is an established bioinformatics task, the specific question of whether sequential context or local composition dominates at short window lengths (100 bp) across four taxonomically diverse organisms remains underexplored, with most publicly available implementations targeting either a single organism pair or much longer sequences.
 
-This project investigates whether sequential context or local compositional structure is the dominant signal for DNA origin classification. We hypothesise that sequential context provides discriminative value beyond local composition at 100 bp, and the experimental design is structured to test this directly. A chance baseline is established first, followed by a classical bag-of-k-mers model (N-gram + Naive Bayes) and a non-recurrent deep baseline (1D CNN), and then two recurrent architectures of increasing complexity (LSTM and BiLSTM). This design ensures that either outcome is informative. Sequences are sourced from the NCBI RefSeq database~\cite{ncbi} and the full pipeline is implemented in Python using TensorFlow/Keras and scikit-learn.
+This project investigates this question directly. We hypothesise that sequential context provides discriminative value beyond local composition at 100 bp, and the experimental design is structured to test this directly. A chance baseline is established first, followed by a classical bag-of-k-mers model (N-gram + Naive Bayes) and a non-recurrent deep baseline (1D CNN), and then two recurrent architectures of increasing complexity (LSTM and BiLSTM). This design ensures that either outcome is informative. Sequences are sourced from the NCBI RefSeq database~\cite{ncbi} and the full pipeline is implemented in Python using TensorFlow/Keras and scikit-learn.
 
 % ============================================================
 \section{Problem Identification and Definition}
@@ -284,26 +284,73 @@ N-gram + Naive Bayes    & \textbf{0.9997} & \textbf{0.0003} & 0.9993 \quad 1.000
 \label{fig:cv_bar}
 \end{figure}
 
+\subsection{Calibration Analysis}
+
+A reliability diagram answers the question: when a model assigns confidence $p$ to a prediction, is it correct approximately $p$ of the time? Expected Calibration Error (ECE) formalises this as the weighted mean absolute gap between mean confidence and accuracy within equal-width bins~\cite{guo2017}. The N-gram and Dummy classifiers are excluded from this analysis because neither produces softmax confidence scores.
+
+\begin{table}[H]
+\centering\small
+\caption{Expected Calibration Error (ECE) for deep models on the held-out test set. Lower is better.}
+\label{tab:ece}
+\begin{tabular}{lcc}
+\toprule
+\textbf{Model} & \textbf{ECE} & \textbf{Interpretation} \\
+\midrule
+1D CNN             & 0.0023 & Well-calibrated ($< 0.01$) \\
+LSTM               & 0.0036 & Well-calibrated ($< 0.01$) \\
+Bidirectional LSTM & 0.0024 & Well-calibrated ($< 0.01$) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.90\linewidth]{calibration_reliability.png}
+\caption{Reliability diagrams for the 1D CNN, LSTM, and BiLSTM. The diagonal represents perfect calibration. Points below the diagonal indicate overconfidence (stated confidence exceeds actual accuracy); points above indicate underconfidence.}
+\label{fig:reliability}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.90\linewidth]{calibration_confidence_dist.png}
+\caption{Distribution of maximum softmax confidence, split by whether the prediction was correct (blue) or incorrect (red). All three models assign near-maximum confidence to the large majority of predictions, including most incorrect ones.}
+\label{fig:confdist}
+\end{figure}
+
+All three models return ECE values below 0.01, which by standard thresholds indicates well-calibrated confidence scores. However, this headline figure requires careful interpretation. Because the overwhelming majority of predictions fall in the highest confidence bin and are correct, ECE is dominated by that bin; the poor calibration visible in the mid-confidence range (approximately 0.5--0.9) in Figure~\ref{fig:reliability} barely registers numerically. In that mid-range all three models sit below the diagonal, meaning stated confidence exceeds actual accuracy. This is a known overconfidence pattern in softmax classifiers trained with cross-entropy loss, and it is particularly pronounced here because the task is relatively easy and the models rarely encounter genuinely ambiguous inputs during training. Interestingly, the highest-confidence bin shows a slight reversal: actual accuracy marginally exceeds stated confidence, an artefact of the spike of predictions concentrated near $p = 1.0$.
+
+The confidence distribution plots (Figure~\ref{fig:confdist}) reinforce this picture. Mean confidence on incorrect predictions is 0.8014 for the CNN ($n = 3$), 0.7576 for the LSTM ($n = 24$), and 0.8101 for the BiLSTM ($n = 11$). In all three cases, a model that is wrong is still approximately 80\% certain it is right. The LSTM's incorrect predictions are spread across a wider range of confidence bins than those of the CNN or BiLSTM, consistent with the instability observed in cross-validation. If confidence scores were to be used in any downstream decision-making pipeline, temperature scaling would be a straightforward post-hoc remedy.
+
 \subsection{Discussion}
 
 All four learned models substantially outperform the chance baseline (F1 = 0.1130), confirming that discriminative patterns exist in raw 100 bp genomic sequences.
 
 \begin{enumerate}
 
-\item \textbf{N-gram + Naive Bayes (best overall, F1 = 0.9996).} The classical k-mer baseline outperforms all deep models, achieving perfect per-class F1 for Plant and Virus. This is the most important finding of the study. The dominant discriminative signal in 100 bp windows is compositional rather than sequential: k-mer frequency statistics alone are sufficient for near-perfect classification at this window length. The ablation (Table~\ref{tab:ablation}) shows that k=3 alone accounts for the largest single performance jump (F1 = 0.9715 $\to$ 0.9959), which is biologically expected --- codons are triplets, so tri-gram counts directly capture codon usage bias, a well-established kingdom-level discriminator~\cite{cho2014}. The Virus class achieves perfect recall under N-gram + NB despite being the smallest and most compositionally compact class, consistent with SARS-CoV-2 having a distinctive nucleotide composition at short windows. Cross-validation confirms this is not a lucky split: mean F1 = 0.9997 ($\pm$0.0003), the tightest variance of any model. It is worth noting that Virus is the hardest class for the recurrent models but the easiest for the N-gram classifier. The explanation is consistent across both findings: the compact SARS-CoV-2 genome produces fewer non-redundant training windows, which hurts recurrent models that rely on seeing varied sequential contexts, but its distinctive nucleotide composition is immediately recoverable from k-mer frequencies alone regardless of window count.
+\item \textbf{N-gram + Naive Bayes (best overall, F1 = 0.9996).}
+This is the most important finding of the study. The classical k-mer baseline outperforms all deep models, achieving perfect per-class F1 for Plant and Virus. The ablation results show that k=3 alone jumps F1 from 0.9715 to 0.9959 because tri-gram counts map directly onto codon usage bias, a well-established kingdom-level discriminator. Cross-validation confirms this is not a lucky split: mean F1 = 0.9997 ($\pm$0.0003), the tightest variance of any model.
 
-\item \textbf{1D CNN (best deep model, F1 = 0.9980).} The CNN trails the N-gram classifier by only 0.0016 F1, suggesting its learned convolutional filters of width 8 approximate explicit k-mer counting efficiently at this scale. Position-invariant Global Max Pooling is sufficient because class-specific signatures are locally concentrated rather than positionally distributed. Per-class results show the CNN is near-perfect across all four classes, with Virus the weakest (F1 = 0.9952) --- consistent with the compact genome offering fewer redundant discriminative windows. Cross-validation is stable (mean = 0.9976, std = 0.0018), confirming the single-split result reflects genuine generalisation.
+\item \textbf{1D CNN (best deep model, F1 = 0.9980).}
+The CNN trails N-gram by only 0.0016 F1. Its width-8 convolutional filters behave like learned k-mer detectors, which explains why a position-invariant architecture performs this well. Global Max Pooling discards all positional information yet this costs nothing because class-specific signatures at 100 bp are locally concentrated. Cross-validation is stable (mean = 0.9976, std = 0.0018), confirming the result generalises.
 
-\item \textbf{BiLSTM (F1 = 0.9938).} The BiLSTM is the stronger recurrent model on both the held-out test and cross-validation (std = 0.0011). Bidirectional context provides a richer sequence representation that generalises robustly across fold partitions. Notably, the BiLSTM is the only \textit{deep} model that achieves perfect Virus precision (1.0000), though N-gram + NB achieves perfect Virus F1 across both precision and recall. Its Virus recall (0.9807) is the lowest of the four learned models for that class, meaning it makes no false-positive Virus predictions but misses a small number of true Virus sequences.
+\item \textbf{BiLSTM (F1 = 0.9938).}
+The BiLSTM is the stronger recurrent model on both the held-out test and cross-validation (std = 0.0011). Reading the sequence in both directions produces richer window representations that generalise robustly across fold partitions. It is the only deep model to achieve perfect Virus precision (1.0000), meaning it makes no false-positive Virus predictions, though it misses a small number of true Virus sequences (recall = 0.9807).
 
-
-\item \textbf{LSTM (F1 = 0.9843).} The LSTM performs competitively on the held-out test but is critically unstable in cross-validation: fold 1 collapses to F1 = 0.4699, recovering to above 0.97 on folds 2 and 3 (mean = 0.8135, std = 0.2430). The most likely explanation is that the genome-level partition in fold 1 places a genomic region in test that is compositionally underrepresented in training, and a single unidirectional LSTM layer of 32 units lacks the representational capacity to generalise under that distribution shift. The BiLSTM avoids this because its bidirectional hidden states encode a richer summary of each window that is less sensitive to any single fold's genomic composition. The Virus class is the most affected per-class (F1 = 0.9653), consistent with the compact viral genome being the hardest to generalise from a restricted training partition. This fold 1 collapse is the strongest argument in this study for always reporting cross-validation alongside held-out test metrics: the single-split result alone would not have revealed this instability.
+\item \textbf{LSTM (F1 = 0.9843).}
+The LSTM performs competitively on the held-out test but is critically unstable in cross-validation: fold 1 collapses to F1 = 0.4699, recovering to above 0.97 on folds 2 and 3 (mean = 0.8135, std = 0.2430). A single unidirectional LSTM with 32 units lacks the capacity to generalise when fold 1 places a compositionally underrepresented genomic region in the test set. The BiLSTM avoids this because bidirectional hidden states are less sensitive to any single fold's composition.
 
 \end{enumerate}
 
-\textbf{Performance hierarchy.} The five models produce the ordering: N-gram $>$ CNN $>$ BiLSTM $>$ LSTM $>$ Dummy. This challenges the initial expectation that sequential order would be the primary discriminative signal. At 100 bp, windows are too short for most long-range regulatory dependencies to manifest; the dominant signal is local and compositional. Sequential context would be expected to add greater value at longer window lengths or for tasks targeting positional elements such as splice sites or transcription factor binding sites.
+\textbf{Why did compositional features beat sequential models?}
+At 100 bp, windows are too short for long-range dependencies to manifest. K-mer frequencies capture enough of the biological signal for near-perfect classification, and sequential order adds nothing on top of that at this scale. Sequential models would be expected to recover their advantage at longer window lengths where positional structure has room to matter.
 
-\textbf{Training dynamics.} All three deep models converge rapidly before early stopping, with validation accuracy and loss curves tracking training closely throughout. This indicates dropout regularisation is effective and the genome-level split provides a reliable generalisation estimate. The CNN and BiLSTM show smooth convergence; the LSTM training curves are less smooth, consistent with its sensitivity to training partition composition observed in cross-validation.
+\textbf{Why is Virus the hardest class for recurrent models but the easiest for N-gram?}
+SARS-CoV-2 has a compact genome that produces fewer non-redundant training windows. Recurrent models need varied sequential contexts to generalise and are hurt by this. N-gram classifiers only need nucleotide composition, which SARS-CoV-2 has distinctively regardless of window count. The confusion matrices support this: the only errors N-gram makes are between Bacteria and Human. Virus and Plant are never misclassified.
+
+\textbf{Why must cross-validation always be reported alongside held-out test results?}
+The LSTM held-out result of F1 = 0.9843 looks competitive. The cross-validation result of mean F1 = 0.8135 with std = 0.2430 tells a completely different story. Without cross-validation, the LSTM instability should have gone undetected and its single-split result would have been taken at face value.
+
+Calibration analysis (Section~\ref{tab:ece}) confirms all three deep models are well-calibrated by ECE, though mid-range confidence is systematically overconfident, and incorrect predictions carry roughly 80\% mean confidence across all three models.
 % ============================================================
 \section{Conclusion}
 
@@ -320,7 +367,7 @@ The key finding has a clear biological explanation: at 100 bp, organism-specific
     \item \textbf{Single organism per class.} Models are organism-level rather than kingdom-level classifiers. Performance on unseen organisms within each kingdom is unknown and is expected to be lower given the intraspecific variation not represented in training.
     \item \textbf{Single genome assembly per organism.} All sequences are drawn from a single reference assembly per organism. Real-world classification would encounter variation across strains, individuals, and sequencing conditions that this dataset does not capture.
     \item \textbf{Window length.} At 100 bp, many windows fall in non-coding regions with weak class-specific signal. Longer windows would expose long-range dependencies and likely shift the advantage toward sequential models.
-    \item \textbf{Asymmetric training conditions.} The CNN uses \texttt{ReduceLROnPlateau} while recurrent models use reverse complement augmentation. These differences prevent a fully controlled ablation of architecture type alone.
+    \item \textbf{Asymmetric training conditions.} The CNN uses \texttt{ReduceLROnPlateau} while recurrent models use reverse complement augmentation. These differences prevent a fully controlled ablation of architecture type alone. Both asymmetries were retained deliberately because removing either would disadvantage the respective model class.
 \end{enumerate}
 
 % ============================================================
@@ -337,6 +384,9 @@ National Center for Biotechnology Information, ``NCBI RefSeq,'' \url{https://www
 
 \bibitem{cho2014}
 K. Cho et al., ``Learning phrase representations using RNN encoder--decoder for statistical machine translation,'' in \textit{Proc. EMNLP}, pp. 1724--1734, 2014.
+
+\bibitem{guo2017}
+C.~Guo, G.~Pleiss, Y.~Sun, and K.~Q.~Weinberger, ``On calibration of modern neural networks,'' in \textit{Proc. ICML}, pp.~1321--1330, 2017.
 
 \end{thebibliography}
 
